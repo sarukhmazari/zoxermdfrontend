@@ -11,12 +11,18 @@ import {
   ArrowRight,
   ExternalLink,
   Wifi,
-  WifiOff
+  WifiOff,
+  Eye,
+  QrCode
 } from 'lucide-react';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL 
   ? import.meta.env.VITE_API_BASE_URL.replace(/\/+$/, '') 
   : (window.location.hostname === 'localhost' ? 'http://localhost:3000' : '');
+
+const VO_API_BASE_URL = import.meta.env.VITE_VO_API_BASE_URL
+  ? import.meta.env.VITE_VO_API_BASE_URL.replace(/\/+$/, '')
+  : (window.location.hostname === 'localhost' ? 'http://localhost:3002' : API_BASE_URL);
 
 const COUNTRY_CODES = [
   { code: '92', name: 'Pakistan (+92)', flag: '🇵🇰' },
@@ -63,14 +69,18 @@ const COUNTRY_CODES = [
 ];
 
 export default function App() {
+  // Bot Tab: 'normal' (8-Digit Pair Code) | 'viewonce' (Only ViewOnce Bot via QR)
+  const [activeTab, setActiveTab] = useState('normal');
+
   const [countryCode, setCountryCode] = useState('92');
   const [customCountryCode, setCustomCountryCode] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [fullPhone, setFullPhone] = useState('');
   
-  // Status states: 'READY' | 'REQUESTING' | 'WAITING_WHATSAPP' | 'CONNECTING' | 'CONNECTED' | 'EXPIRED' | 'FAILED'
+  // Status states: 'READY' | 'REQUESTING' | 'WAITING_WHATSAPP' | 'WAITING_QR' | 'CONNECTING' | 'CONNECTED' | 'EXPIRED' | 'FAILED'
   const [status, setStatus] = useState('READY');
   const [pairingCode, setPairingCode] = useState(null);
+  const [qrImageUrl, setQrImageUrl] = useState(null);
   const [requestId, setRequestId] = useState(null);
   const [token, setToken] = useState(null);
   const [errorMsg, setErrorMsg] = useState(null);
@@ -83,11 +93,14 @@ export default function App() {
   const pollIntervalRef = useRef(null);
   const timerRef = useRef(null);
 
-  // Check Backend Health on mount & periodically
+  // Check Backend Health on mount, tab change & periodically
   useEffect(() => {
     async function checkHealth() {
+      const healthUrl = activeTab === 'viewonce'
+        ? `${VO_API_BASE_URL}/api/vo/health`
+        : `${API_BASE_URL}/api/health`;
       try {
-        const res = await fetch(`${API_BASE_URL}/api/health`, { method: 'GET' });
+        const res = await fetch(healthUrl, { method: 'GET' });
         if (res.ok) {
           const data = await res.json();
           setBackendHealth({ online: true, checking: false, activeSessions: data.activeSessions });
@@ -99,14 +112,15 @@ export default function App() {
       }
     }
 
+    setBackendHealth({ online: false, checking: true });
     checkHealth();
     const interval = setInterval(checkHealth, 30000);
     return () => clearInterval(interval);
-  }, []);
+  }, [activeTab]);
 
-  // Countdown timer when pairing code is active
+  // Countdown timer when pairing code or QR is active
   useEffect(() => {
-    if (status === 'WAITING_WHATSAPP' && expiresIn > 0) {
+    if ((status === 'WAITING_WHATSAPP' || status === 'WAITING_QR') && expiresIn > 0) {
       timerRef.current = setInterval(() => {
         setExpiresIn(prev => {
           if (prev <= 1) {
@@ -124,11 +138,15 @@ export default function App() {
 
   // Polling backend for connection status
   useEffect(() => {
-    if ((status === 'WAITING_WHATSAPP' || status === 'CONNECTING') && requestId) {
+    if ((status === 'WAITING_WHATSAPP' || status === 'WAITING_QR' || status === 'CONNECTING') && requestId) {
+      const statusUrl = activeTab === 'viewonce'
+        ? `${VO_API_BASE_URL}/api/vo/pairing/status/${requestId}`
+        : `${API_BASE_URL}/api/pairing/status/${requestId}`;
+
       pollIntervalRef.current = setInterval(async () => {
         try {
           const headers = token ? { 'X-Pairing-Token': token } : {};
-          const res = await fetch(`${API_BASE_URL}/api/pairing/status/${requestId}`, { headers });
+          const res = await fetch(statusUrl, { headers });
           if (!res.ok) {
             if (res.status === 404) {
               setStatus('EXPIRED');
@@ -138,6 +156,12 @@ export default function App() {
           }
 
           const data = await res.json();
+          if (data.qrImageUrl) {
+            setQrImageUrl(data.qrImageUrl);
+          }
+          if (data.status === 'WAITING_QR' && status !== 'WAITING_QR') {
+            setStatus('WAITING_QR');
+          }
           if (data.status === 'CONNECTED') {
             setStatus('CONNECTED');
             clearInterval(pollIntervalRef.current);
@@ -157,7 +181,7 @@ export default function App() {
     }
 
     return () => clearInterval(pollIntervalRef.current);
-  }, [status, requestId, token]);
+  }, [status, requestId, token, activeTab]);
 
   const handleGenerateCode = async (e) => {
     e.preventDefault();
@@ -182,9 +206,14 @@ export default function App() {
     setFullPhone(combined);
     setStatus('REQUESTING');
     setPairingCode(null);
+    setQrImageUrl(null);
+
+    const requestUrl = activeTab === 'viewonce'
+      ? `${VO_API_BASE_URL}/api/vo/pairing/request`
+      : `${API_BASE_URL}/api/pairing/request`;
 
     try {
-      const res = await fetch(`${API_BASE_URL}/api/pairing/request`, {
+      const res = await fetch(requestUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ phoneNumber: combined })
@@ -194,7 +223,7 @@ export default function App() {
 
       if (!res.ok || !data.success) {
         setStatus('FAILED');
-        setErrorMsg(data.error || 'Failed to request pairing code. Please try again.');
+        setErrorMsg(data.error || 'Failed to request pairing. Please try again.');
         return;
       }
 
@@ -203,11 +232,17 @@ export default function App() {
         return;
       }
 
-      setPairingCode(data.pairingCode);
       setRequestId(data.requestId);
       setToken(data.token);
       setExpiresIn(data.expiresInSeconds || 120);
-      setStatus('WAITING_WHATSAPP');
+
+      if (activeTab === 'viewonce') {
+        setQrImageUrl(data.qrImageUrl || null);
+        setStatus(data.qrImageUrl ? 'WAITING_QR' : 'CONNECTING');
+      } else {
+        setPairingCode(data.pairingCode);
+        setStatus('WAITING_WHATSAPP');
+      }
     } catch (err) {
       setStatus('FAILED');
       setErrorMsg('Could not reach backend service. Please check your network or server URL.');
@@ -224,12 +259,19 @@ export default function App() {
   const resetForm = () => {
     setStatus('READY');
     setPairingCode(null);
+    setQrImageUrl(null);
     setRequestId(null);
     setToken(null);
     setErrorMsg(null);
     setExpiresIn(120);
     clearInterval(pollIntervalRef.current);
     clearInterval(timerRef.current);
+  };
+
+  const switchTab = (tab) => {
+    if (tab === activeTab) return;
+    resetForm();
+    setActiveTab(tab);
   };
 
   const formatTimer = (sec) => {
@@ -276,8 +318,35 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-xl w-full mx-auto px-4 py-12 flex flex-col justify-center">
-        
+      <main className="flex-1 max-w-xl w-full mx-auto px-4 py-10 flex flex-col justify-center">
+        {/* Bot Mode Tabs */}
+        <div className="grid grid-cols-2 gap-2 p-1 bg-slate-200/70 rounded-xl mb-5 border border-slate-200">
+          <button
+            type="button"
+            onClick={() => switchTab('normal')}
+            className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center space-x-2 transition-all ${
+              activeTab === 'normal'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Smartphone className="w-4 h-4" />
+            <span>Normal Bot</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => switchTab('viewonce')}
+            className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center space-x-2 transition-all ${
+              activeTab === 'viewonce'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Eye className="w-4 h-4 text-emerald-600" />
+            <span>Only ViewOnce Bot</span>
+          </button>
+        </div>
+
         {/* Step: CONNECTED */}
         {status === 'CONNECTED' ? (
           <div className="bg-white border border-slate-200 rounded-xl p-8 shadow-sm text-center">
@@ -286,32 +355,124 @@ export default function App() {
             </div>
 
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 mb-2">
-              WhatsApp Connected!
+              {activeTab === 'viewonce' ? 'ViewOnce Bot Connected!' : 'WhatsApp Connected!'}
             </h1>
             <p className="text-sm text-slate-600 mb-6 max-w-sm mx-auto">
-              Your session for <span className="font-mono font-semibold text-slate-900">+{fullPhone}</span> has been authenticated and persisted in the database.
+              Your {activeTab === 'viewonce' ? 'Only ViewOnce Bot ' : ''}session for <span className="font-mono font-semibold text-slate-900">+{fullPhone}</span> is now active and isolated.
             </p>
 
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 text-left mb-6 space-y-2">
-              <div className="flex items-center text-xs text-slate-700 font-medium">
-                <ShieldCheck className="w-4 h-4 text-emerald-600 mr-2 flex-shrink-0" />
-                Session security keys stored persistently
+            {activeTab === 'viewonce' ? (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 text-left mb-6 space-y-2">
+                <div className="flex items-center text-xs text-slate-700 font-medium">
+                  <Check className="w-4 h-4 text-emerald-600 mr-2 flex-shrink-0" />
+                  <span><strong className="font-mono">.ping</strong> — Test bot response</span>
+                </div>
+                <div className="flex items-center text-xs text-slate-700 font-medium">
+                  <Check className="w-4 h-4 text-emerald-600 mr-2 flex-shrink-0" />
+                  <span><strong className="font-mono">.menu</strong> — Show ViewOnce Bot commands</span>
+                </div>
+                <div className="flex items-center text-xs text-slate-700 font-medium">
+                  <Check className="w-4 h-4 text-emerald-600 mr-2 flex-shrink-0" />
+                  <span><strong className="font-mono">.vv</strong> — Reveal View-Once media in chat</span>
+                </div>
+                <div className="flex items-center text-xs text-slate-700 font-medium">
+                  <Check className="w-4 h-4 text-emerald-600 mr-2 flex-shrink-0" />
+                  <span><strong>❤️ / .heart</strong> — Secretly send View-Once to your private You chat</span>
+                </div>
               </div>
-              <div className="flex items-center text-xs text-slate-700 font-medium">
-                <Check className="w-4 h-4 text-emerald-600 mr-2 flex-shrink-0" />
-                Autofollow verified for official channel
+            ) : (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 text-left mb-6 space-y-2">
+                <div className="flex items-center text-xs text-slate-700 font-medium">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 mr-2 flex-shrink-0" />
+                  Session security keys stored persistently
+                </div>
+                <div className="flex items-center text-xs text-slate-700 font-medium">
+                  <Check className="w-4 h-4 text-emerald-600 mr-2 flex-shrink-0" />
+                  Autofollow verified for official channel
+                </div>
+                <div className="flex items-center text-xs text-slate-700 font-medium">
+                  <Check className="w-4 h-4 text-emerald-600 mr-2 flex-shrink-0" />
+                  Newsletter automated reaction engine active
+                </div>
               </div>
-              <div className="flex items-center text-xs text-slate-700 font-medium">
-                <Check className="w-4 h-4 text-emerald-600 mr-2 flex-shrink-0" />
-                Newsletter automated reaction engine active
-              </div>
-            </div>
+            )}
 
             <button
               onClick={resetForm}
               className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium rounded-lg transition-colors shadow-sm"
             >
               Connect Another Number
+            </button>
+          </div>
+        ) : activeTab === 'viewonce' && (status === 'WAITING_QR' || (status === 'CONNECTING' && requestId)) ? (
+          /* Step: DISPLAY QR CODE FOR VIEWONCE BOT */
+          <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 shadow-sm">
+            <div className="text-center mb-6">
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 mb-3">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1.5 animate-pulse" />
+                Only ViewOnce Bot (Android 13 QR)
+              </span>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                Scan QR on Normal WhatsApp
+              </h1>
+              <p className="text-sm text-slate-500 mt-1">
+                For number: <span className="font-mono font-medium text-slate-800">+{fullPhone}</span>
+              </p>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-5 text-center mb-6">
+              {qrImageUrl ? (
+                <div className="inline-block bg-white p-3 rounded-xl border border-slate-200 shadow-sm mb-3">
+                  <img
+                    src={qrImageUrl}
+                    alt="ViewOnce Bot WhatsApp QR Code"
+                    className="w-56 h-56 mx-auto"
+                  />
+                </div>
+              ) : (
+                <div className="w-56 h-56 mx-auto flex flex-col items-center justify-center text-slate-400">
+                  <Loader2 className="w-8 h-8 animate-spin mb-2" />
+                  <span className="text-xs">Generating QR Code...</span>
+                </div>
+              )}
+              <div className="text-xs text-slate-400">
+                Expires in: <strong className="font-mono text-slate-600">{formatTimer(expiresIn)}</strong>
+              </div>
+            </div>
+
+            <div className="border-t border-slate-100 pt-5 mb-6">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-3">
+                How to link ViewOnce Bot:
+              </h3>
+              <ol className="space-y-2.5 text-xs text-slate-600">
+                <li className="flex items-start">
+                  <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center font-bold text-[11px] mr-2.5 flex-shrink-0 mt-0.5">1</span>
+                  <span>Open <strong>Normal WhatsApp</strong> (do not use WhatsApp Business).</span>
+                </li>
+                <li className="flex items-start">
+                  <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center font-bold text-[11px] mr-2.5 flex-shrink-0 mt-0.5">2</span>
+                  <span>Tap <strong>Settings</strong> or <strong>Three Dots ⋮</strong> &gt; <strong>Linked Devices</strong>.</span>
+                </li>
+                <li className="flex items-start">
+                  <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center font-bold text-[11px] mr-2.5 flex-shrink-0 mt-0.5">3</span>
+                  <span>Tap <strong>Link a Device</strong> and scan the QR code above.</span>
+                </li>
+              </ol>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 flex items-center justify-between text-xs mb-4">
+              <div className="flex items-center space-x-2 text-slate-700">
+                <Loader2 className="w-4 h-4 text-emerald-600 animate-spin" />
+                <span>Waiting for QR scan confirmation...</span>
+              </div>
+              <span className="text-slate-400 font-mono text-[11px]">Polling auto-active</span>
+            </div>
+
+            <button
+              onClick={resetForm}
+              className="w-full py-2 text-center text-xs font-medium text-slate-500 hover:text-slate-800 transition"
+            >
+              Cancel / Try another number
             </button>
           </div>
         ) : status === 'WAITING_WHATSAPP' && pairingCode ? (
@@ -422,12 +583,23 @@ export default function App() {
           <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 shadow-sm">
             <div className="text-center mb-6">
               <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-                Connect Your WhatsApp
+                {activeTab === 'viewonce' ? 'Only ViewOnce Bot' : 'Connect Your WhatsApp'}
               </h1>
               <p className="text-sm text-slate-500 mt-1">
-                Link your WhatsApp account to get started with Zoxer Bot.
+                {activeTab === 'viewonce'
+                  ? 'Dedicated View-Once recovery bot (.ping, .menu, .vv, ❤️).'
+                  : 'Link your WhatsApp account to get started with Zoxer Bot.'}
               </p>
             </div>
+
+            {activeTab === 'viewonce' && (
+              <div className="mb-5 p-3.5 bg-amber-50 border border-amber-200 rounded-lg flex items-start space-x-2.5 text-xs text-amber-900">
+                <QrCode className="w-4 h-4 text-amber-700 flex-shrink-0 mt-0.5" />
+                <span>
+                  <strong>Normal WhatsApp Only:</strong> ViewOnce Bot works only on official <strong>Normal WhatsApp</strong> (not WhatsApp Business or modded versions) and connects via <strong>QR Code scan</strong> (not pair code).
+                </span>
+              </div>
+            )}
 
             {errorMsg && (
               <div className="mb-5 p-3.5 bg-red-50 border border-red-200 rounded-lg flex items-start space-x-2.5 text-xs text-red-800">
@@ -507,11 +679,11 @@ export default function App() {
                 {status === 'REQUESTING' ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Requesting Pairing Code...</span>
+                    <span>{activeTab === 'viewonce' ? 'Generating QR Code...' : 'Requesting Pairing Code...'}</span>
                   </>
                 ) : (
                   <>
-                    <span>Generate Pairing Code</span>
+                    <span>{activeTab === 'viewonce' ? 'Generate QR Code' : 'Generate Pairing Code'}</span>
                     <ArrowRight className="w-4 h-4" />
                   </>
                 )}
