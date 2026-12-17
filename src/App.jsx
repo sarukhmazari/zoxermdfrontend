@@ -156,6 +156,12 @@ export default function App() {
           }
 
           const data = await res.json();
+          if (data.pairingCode) {
+            setPairingCode(data.pairingCode);
+          }
+          if (data.status === 'WAITING_WHATSAPP' && status !== 'WAITING_WHATSAPP') {
+            setStatus('WAITING_WHATSAPP');
+          }
           if (data.qrImageUrl) {
             setQrImageUrl(data.qrImageUrl);
           }
@@ -236,12 +242,12 @@ export default function App() {
       setToken(data.token);
       setExpiresIn(data.expiresInSeconds || 120);
 
-      if (activeTab === 'viewonce') {
+      if (activeTab === 'viewonce' && data.qrImageUrl && !data.pairingCode) {
         setQrImageUrl(data.qrImageUrl || null);
-        setStatus(data.qrImageUrl ? 'WAITING_QR' : 'CONNECTING');
+        setStatus('WAITING_QR');
       } else {
-        setPairingCode(data.pairingCode);
-        setStatus('WAITING_WHATSAPP');
+        setPairingCode(data.pairingCode || null);
+        setStatus(data.pairingCode ? 'WAITING_WHATSAPP' : 'CONNECTING');
       }
     } catch (err) {
       setStatus('FAILED');
@@ -593,10 +599,10 @@ export default function App() {
             </div>
 
             {activeTab === 'viewonce' && (
-              <div className="mb-5 p-3.5 bg-amber-50 border border-amber-200 rounded-lg flex items-start space-x-2.5 text-xs text-amber-900">
-                <QrCode className="w-4 h-4 text-amber-700 flex-shrink-0 mt-0.5" />
+              <div className="mb-5 p-3.5 bg-emerald-50 border border-emerald-200 rounded-lg flex items-start space-x-2.5 text-xs text-emerald-900">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 flex-shrink-0 mt-0.5" />
                 <span>
-                  <strong>Normal WhatsApp Only:</strong> ViewOnce Bot works only on official <strong>Normal WhatsApp</strong> (not WhatsApp Business or modded versions) and connects via <strong>QR Code scan</strong> (not pair code).
+                  <strong>8-Digit Pairing Code Supported:</strong> ViewOnce Bot works on both <strong>Normal WhatsApp & WhatsApp Business</strong> using a simple <strong>8-Digit Pair Code</strong> (automatically switches to Android 13 after pairing for ViewOnce recovery).
                 </span>
               </div>
             )}
@@ -679,11 +685,11 @@ export default function App() {
                 {status === 'REQUESTING' ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>{activeTab === 'viewonce' ? 'Generating QR Code...' : 'Requesting Pairing Code...'}</span>
+                    <span>Requesting Pairing Code...</span>
                   </>
                 ) : (
                   <>
-                    <span>{activeTab === 'viewonce' ? 'Generate QR Code' : 'Generate Pairing Code'}</span>
+                    <span>Generate Pairing Code</span>
                     <ArrowRight className="w-4 h-4" />
                   </>
                 )}
